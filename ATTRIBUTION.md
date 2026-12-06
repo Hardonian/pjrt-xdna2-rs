@@ -1,4 +1,2 @@
 - **OpenXLA PJRT C-ABI (`openxla/xla`)** — Apache-2.0: Forward-compatible `struct_size` and API version negotiation pattern.
 - **OpenXLA StableHLO (`openxla/stablehlo`)** — Apache-2.0: Portable ML graph serialization contract.
-- **OpenXLA PJRT C-ABI (`openxla/xla`)** — Apache-2.0: Forward-compatible `struct_size` and API version negotiation pattern.
-- **OpenXLA StableHLO (`openxla/stablehlo`)** — Apache-2.0: Portable ML graph serialization contract.
