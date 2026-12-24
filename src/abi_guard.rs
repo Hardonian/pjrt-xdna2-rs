@@ -42,3 +42,46 @@ pub fn verify_pjrt_handshake(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_accepts_exact_and_forward_compatible_versions() {
+        assert_eq!(
+            verify_pjrt_handshake(32, 32, PjrtApiVersion { major: 0, minor: 56 }, 0, 50),
+            Ok(())
+        );
+        // Forward-compatible larger struct_size and newer minor version
+        assert_eq!(
+            verify_pjrt_handshake(32, 64, PjrtApiVersion { major: 0, minor: 62 }, 0, 50),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn handshake_rejects_small_struct_and_version_mismatches() {
+        assert_eq!(
+            verify_pjrt_handshake(32, 16, PjrtApiVersion { major: 0, minor: 56 }, 0, 50),
+            Err(AbiGuardError::StructSizeTooSmall {
+                expected: 32,
+                actual: 16,
+            })
+        );
+        assert_eq!(
+            verify_pjrt_handshake(32, 32, PjrtApiVersion { major: 1, minor: 56 }, 0, 50),
+            Err(AbiGuardError::MajorVersionMismatch {
+                expected: 0,
+                actual: 1,
+            })
+        );
+        assert_eq!(
+            verify_pjrt_handshake(32, 32, PjrtApiVersion { major: 0, minor: 49 }, 0, 50),
+            Err(AbiGuardError::UnsupportedMinorVersion {
+                min_supported: 50,
+                actual: 49,
+            })
+        );
+    }
+}

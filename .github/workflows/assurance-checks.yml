@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Assurance Layers (C-ABI Miri/Kani, Panic-Freedom, Conformance, Receipts)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-unit-and-clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings -A clippy::manual_is_multiple_of
+
+  miri-c-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - name: Run Miri on PJRT C-ABI boundary & conformance tests
+        env:
+          MIRIFLAGS: "-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check"
+        run: cargo +nightly miri test --workspace
+
+  sram-panic-freedom-and-receipts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python verification dependencies
+        run: python -m pip install pytest cryptography
+      - name: Verify isolated xdna2-sram-kernel panic-freedom (Kraken pre-gate)
+        run: python scripts/verify_sram_panic_freedom.py
+      - name: Run receipt binding & XDNA 2 conformance tests (SIM/HIL auto-skip without NPU)
+        run: python -m pytest -v -rs tests/test_receipt_binding.py tests/test_xdna2_conformance.py
+
+  kani-c-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+      - name: Run Kani bounded proofs on PJRT C-ABI boundary
+        run: cargo kani --lib --tests --default-unwind 8

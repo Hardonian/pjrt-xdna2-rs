@@ -1,3 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 /target/
 /verification/aeneas/generated/
+/verification/kraken/generated/
+.pytest_cache/
+__pycache__/
+*.py[cod]
