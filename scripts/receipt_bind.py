@@ -229,7 +229,7 @@ def build_receipt_payload(
         "toolchain": {
             "host_triple": rustc_info["host_triple"],
             "llvm_version": rustc_info["llvm_version"],
-            "opt_level": str(opt_level),
+            "opt_level": opt_level,
             "rustc_commit_hash": rustc_info["rustc_commit_hash"],
             "rustc_version": rustc_info["rustc_version"],
             "target_arch_family": arch_family,
@@ -247,8 +247,8 @@ def build_receipt_payload(
         },
         "assurance_status": {
             "aeneas_scope": "crates/xdna2-sram-kernel",
-            "kraken_panic_free_verified": bool(kraken_panic_free_verified),
-            "miri_c_abi_verified": bool(miri_c_abi_verified),
+            "kraken_panic_free_verified": kraken_panic_free_verified,
+            "miri_c_abi_verified": miri_c_abi_verified,
             "xdna2_hw_conformance": xdna2_hw_conformance,
         },
     }

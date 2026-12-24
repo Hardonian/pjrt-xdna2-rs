@@ -19,3 +19,6 @@ xdna2 = "pjrt_plugin_xdna2"
 
 [tool.setuptools.packages.find]
 where = ["python"]
+
+[tool.pyrefly]
+search-path = ["python", "scripts"]

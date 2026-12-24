@@ -51,7 +51,7 @@ flowchart TB
 ### Crate & Directory Layout
 
 | Path | Role | `no_std` / Safety |
-|---|---|---|
+| --- | --- | --- |
 | [`crates/xdna2-sram-kernel`](crates/xdna2-sram-kernel/src/lib.rs) | Pure SRAM alignment, capacity, and pairwise disjointness kernel | `#![no_std]`, `#![forbid(unsafe_code)]`, 0 panic/unwind branches |
 | [`src/abi_guard.rs`](src/abi_guard.rs) & [`src/c_abi.rs`](src/c_abi.rs) | Fail-closed PJRT C-ABI boundary checks, `extern "C"` shims & Kani harnesses | `#![no_std]`, Miri strict-provenance verified |
 | [`src/xdna2_conformance.rs`](src/xdna2_conformance.rs) | XDNA 2 / AIE2P 4D DMA BD, buffer lifetime, MemTile bank & vector validators | `#![no_std]`, checked arithmetic |
@@ -68,7 +68,7 @@ flowchart TB
 We maintain strict epistemic hygiene: **every claim below states exactly what runs today versus what requires CI/Linux toolchains or attached XDNA 2 silicon.**
 
 | Assurance Layer | Tool / Gate | Scope | Status |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Rust Unit & E2E Tests** | `cargo test --workspace` | All 4 crates, StableHLO passes, RFC 8032 Ed25519 vectors, PJRT F32/BF16 E2E, deterministic property fuzzing | **PASS** (24 tests) |
 | **Strict Memory & Aliasing** | `MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check" cargo +nightly miri test --workspace` | All C-ABI shims, `GetPjrtApi` lifecycle, truncated `struct_size`, null/misaligned/aliased pointers, zero leaks | **PASS** (24 tests) |
 | **Kraken Panic-Freedom Pre-Gate** | `python scripts/verify_sram_panic_freedom.py` | Emitted `xdna2-sram-kernel` `-C opt-level=2` object: `.data=0`, `.bss=0`, `0` `call`/`ud2`/panic/unwind ops | **PASS** (`0` violations) |
