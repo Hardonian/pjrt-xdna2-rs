@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "xdna2-sram-kernel"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure safe no_std SRAM partitioning, alignment, and capacity-check kernel for Aeneas -> Lean 4 verification"

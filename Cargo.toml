@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "pjrt-xdna2-rs"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "PJRT plugin and deterministic SRAM partitioning kernel for AMD XDNA2 NPUs"
+
+[workspace]
+members = [
+    ".",
+    "crates/xdna2-sram-kernel",
+]
+default-members = [
+    ".",
+    "crates/xdna2-sram-kernel",
+]
+
+[dependencies]
+xdna2-sram-kernel = { path = "crates/xdna2-sram-kernel" }
