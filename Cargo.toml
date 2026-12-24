@@ -4,7 +4,7 @@ name = "pjrt-xdna2-rs"
 version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "PJRT plugin and deterministic SRAM partitioning kernel for AMD XDNA2 NPUs"
+description = "Formally grounded OpenXLA PJRT plugin, compiler, and verified no_std SRAM partitioning kernel for AMD XDNA 2 (AIE2P) NPUs"
 
 [workspace]
 members = [

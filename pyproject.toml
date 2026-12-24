@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pjrt-plugin-xdna2"
 version = "0.2.0"
-description = "OpenXLA PJRT C-ABI plugin loader for AMD XDNA 2 (AIE2P) NPUs"
+description = "Formally grounded OpenXLA PJRT C-ABI plugin for AMD XDNA 2 (AIE2P) NPUs with verified SRAM partitioning and signed artifact receipts"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = []

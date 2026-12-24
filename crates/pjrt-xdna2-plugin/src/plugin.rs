@@ -63,16 +63,35 @@ struct DeviceInner {
 
 struct ClientInner {
     devices: Vec<*mut PJRT_Device>,
-    _owned_devices: Vec<Box<DeviceInner>>,
-    _owned_descs: Vec<Box<DeviceDescInner>>,
+    descs: Vec<*mut PJRT_DeviceDescription>,
     memories: Vec<*mut PJRT_Memory>,
-    _owned_memories: Vec<Box<MemoryInner>>,
     pinned_pubkey_hex: Option<String>,
+}
+
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        for &d in &self.devices {
+            drop(unsafe { Box::from_raw(d.cast::<DeviceInner>()) });
+        }
+        for &desc in &self.descs {
+            drop(unsafe { Box::from_raw(desc.cast::<DeviceDescInner>()) });
+        }
+        for &m in &self.memories {
+            drop(unsafe { Box::from_raw(m.cast::<MemoryInner>()) });
+        }
+    }
 }
 
 struct TopologyInner {
     descriptions: Vec<*mut PJRT_DeviceDescription>,
-    _owned_descs: Vec<Box<DeviceDescInner>>,
+}
+
+impl Drop for TopologyInner {
+    fn drop(&mut self) {
+        for &desc in &self.descriptions {
+            drop(unsafe { Box::from_raw(desc.cast::<DeviceDescInner>()) });
+        }
+    }
 }
 
 struct BufferInner {
@@ -360,41 +379,40 @@ unsafe extern "C" fn client_create(args: *mut PJRT_Client_Create_Args) -> *mut P
             }
         }
 
-        // Create 3 XDNA 2 memory spaces: host DDR, 512 KiB MemTile, 64 KiB Compute Tile
-        let mut mem_host = Box::new(MemoryInner {
-            id: 0,
-            kind: MEM_HOST_DDR,
-        });
-        let mut mem_tile = Box::new(MemoryInner {
-            id: 1,
-            kind: MEM_TILE_512K,
-        });
-        let mut mem_comp = Box::new(MemoryInner {
-            id: 2,
-            kind: MEM_COMPUTE_64K,
-        });
+        // Create 3 XDNA 2 memory spaces: host DDR, 512 KiB MemTile, 64 KiB Compute Tile.
+        // Allocate via `Box::into_raw` directly so raw pointers are never invalidated by Box moves (Miri Stacked Borrows).
         let mem_ptrs = vec![
-            (&mut *mem_host as *mut MemoryInner).cast::<PJRT_Memory>(),
-            (&mut *mem_tile as *mut MemoryInner).cast::<PJRT_Memory>(),
-            (&mut *mem_comp as *mut MemoryInner).cast::<PJRT_Memory>(),
+            Box::into_raw(Box::new(MemoryInner {
+                id: 0,
+                kind: MEM_HOST_DDR,
+            }))
+            .cast::<PJRT_Memory>(),
+            Box::into_raw(Box::new(MemoryInner {
+                id: 1,
+                kind: MEM_TILE_512K,
+            }))
+            .cast::<PJRT_Memory>(),
+            Box::into_raw(Box::new(MemoryInner {
+                id: 2,
+                kind: MEM_COMPUTE_64K,
+            }))
+            .cast::<PJRT_Memory>(),
         ];
 
-        let mut desc0 = Box::new(DeviceDescInner { id: 0 });
-        let desc0_ptr = (&mut *desc0 as *mut DeviceDescInner).cast::<PJRT_DeviceDescription>();
+        let desc0_ptr =
+            Box::into_raw(Box::new(DeviceDescInner { id: 0 })).cast::<PJRT_DeviceDescription>();
 
-        let mut dev0 = Box::new(DeviceInner {
+        let dev0_ptr = Box::into_raw(Box::new(DeviceInner {
             id: 0,
             desc: desc0_ptr,
             memories: mem_ptrs.clone(),
-        });
-        let dev0_ptr = (&mut *dev0 as *mut DeviceInner).cast::<PJRT_Device>();
+        }))
+        .cast::<PJRT_Device>();
 
         let client = Box::new(ClientInner {
             devices: vec![dev0_ptr],
-            _owned_devices: vec![dev0],
-            _owned_descs: vec![desc0],
+            descs: vec![desc0_ptr],
             memories: mem_ptrs,
-            _owned_memories: vec![mem_host, mem_tile, mem_comp],
             pinned_pubkey_hex,
         });
         a.client = Box::into_raw(client).cast::<PJRT_Client>();
@@ -797,11 +815,10 @@ unsafe extern "C" fn topology_create(
 ) -> *mut PJRT_Error {
     guard_ffi(|| {
         let a = unsafe { validate_args_mut(args)? };
-        let mut desc0 = Box::new(DeviceDescInner { id: 0 });
-        let ptr0 = (&mut *desc0 as *mut DeviceDescInner).cast::<PJRT_DeviceDescription>();
+        let ptr0 =
+            Box::into_raw(Box::new(DeviceDescInner { id: 0 })).cast::<PJRT_DeviceDescription>();
         let topo = Box::new(TopologyInner {
             descriptions: vec![ptr0],
-            _owned_descs: vec![desc0],
         });
         a.topology = Box::into_raw(topo).cast::<PJRT_TopologyDescription>();
         Ok(())
