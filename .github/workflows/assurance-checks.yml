@@ -73,8 +73,11 @@ jobs:
 
   kani-c-abi:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: model-checking/kani-github-action@v1
       - name: Run Kani bounded proofs on PJRT C-ABI boundary and plugin table
-        run: cargo kani --workspace --default-unwind 8
+        # Scope to the root crate: its src/c_abi.rs contains the Kani harnesses.
+        # Building the cdylib plugin crate under Kani 0.69 triggers a rustc metadata ICE.
+        run: cargo kani -p pjrt-xdna2-rs --default-unwind 8
