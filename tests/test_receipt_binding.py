@@ -211,6 +211,14 @@ def test_cli_roundtrip_keygen_sign_verify(tmp_path: Path) -> None:
                 str(receipt_path),
                 "--repo-dir",
                 str(REPO_ROOT),
+                "--stablehlo-sha256",
+                "a" * 64,
+                "--mlir-aie-sha256",
+                "b" * 64,
+                "--conformance-digest-sha256",
+                "c" * 64,
+                "--aie-toolchain-version",
+                "mlir-aie-0.1.0-pending",
             ]
         )
         == 0
@@ -231,3 +239,6 @@ def test_cli_roundtrip_keygen_sign_verify(tmp_path: Path) -> None:
         )
         == 0
     )
+    parsed = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert parsed["payload"]["compilation_chain"]["stablehlo_sha256"] == "a" * 64
+    assert parsed["payload"]["compilation_chain"]["mlir_aie_sha256"] == "b" * 64
