@@ -3,9 +3,26 @@
 version = 4
 
 [[package]]
+name = "pjrt-xdna2-plugin"
+version = "0.2.0"
+dependencies = [
+ "pjrt-xdna2-rs",
+ "xdna2-compiler",
+ "xdna2-sram-kernel",
+]
+
+[[package]]
 name = "pjrt-xdna2-rs"
 version = "0.2.0"
 dependencies = [
+ "xdna2-sram-kernel",
+]
+
+[[package]]
+name = "xdna2-compiler"
+version = "0.2.0"
+dependencies = [
+ "pjrt-xdna2-rs",
  "xdna2-sram-kernel",
 ]
 

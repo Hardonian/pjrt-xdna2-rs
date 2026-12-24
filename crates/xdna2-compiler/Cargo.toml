@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "xdna2-compiler"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "StableHLO to AMD XDNA 2 (AIE2P) tiling, verified SRAM partitioning, DMA scheduling, MLIR-AIE emission, and receipt verification"
+
+[dependencies]
+pjrt-xdna2-rs = { path = "../.." }
+xdna2-sram-kernel = { path = "../xdna2-sram-kernel" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

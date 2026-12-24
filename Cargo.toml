@@ -10,10 +10,14 @@ description = "PJRT plugin and deterministic SRAM partitioning kernel for AMD XD
 members = [
     ".",
     "crates/xdna2-sram-kernel",
+    "crates/xdna2-compiler",
+    "crates/pjrt-xdna2-plugin",
 ]
 default-members = [
     ".",
     "crates/xdna2-sram-kernel",
+    "crates/xdna2-compiler",
+    "crates/pjrt-xdna2-plugin",
 ]
 
 [dependencies]

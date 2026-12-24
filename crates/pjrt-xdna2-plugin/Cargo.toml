@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "pjrt-xdna2-plugin"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "OpenXLA PJRT C-ABI cdylib plugin for AMD XDNA 2 (AIE2P) NPUs with mock-NPU and XRT backends"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pjrt-xdna2-rs = { path = "../.." }
+xdna2-compiler = { path = "../xdna2-compiler" }
+xdna2-sram-kernel = { path = "../xdna2-sram-kernel" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
