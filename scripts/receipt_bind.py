@@ -204,6 +204,7 @@ def build_receipt_payload(
     kraken_panic_free_verified: bool = False,
     miri_c_abi_verified: bool = False,
     xdna2_hw_conformance: str = "skipped_no_hardware",
+    compilation_chain: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build and validate a canonical receipt payload bound to an artifact."""
     arch_family = classify_target_triple(target_triple)
@@ -217,7 +218,7 @@ def build_receipt_payload(
     artifact_sha256, size_bytes = sha256_file(artifact_path)
     total_allocated = validate_sram_budget(align_bytes, sram_limit_bytes, regions)
 
-    return {
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "artifact": {
             "kind": artifact_kind,
@@ -251,6 +252,24 @@ def build_receipt_payload(
             "xdna2_hw_conformance": xdna2_hw_conformance,
         },
     }
+    if compilation_chain:
+        allowed_chain_keys = {
+            "stablehlo_sha256",
+            "mlir_aie_sha256",
+            "insts_bin_sha256",
+            "conformance_digest_sha256",
+            "aie_toolchain_version",
+            "aeneas_proof_sha256",
+            "kraken_proof_sha256",
+        }
+        unknown = set(compilation_chain.keys()) - allowed_chain_keys
+        if unknown:
+            raise ReceiptError(f"unsupported compilation_chain keys: {sorted(unknown)}")
+        for k, v in compilation_chain.items():
+            if k.endswith("_sha256") and (not isinstance(v, str) or not HEX64_RE.match(v)):
+                raise ReceiptError(f"invalid SHA-256 hex for compilation_chain.{k}")
+        payload["compilation_chain"] = dict(sorted(compilation_chain.items()))
+    return payload
 
 
 def sign_receipt_payload(payload: dict[str, Any], private_key_raw: bytes) -> dict[str, Any]:
@@ -393,6 +412,20 @@ def _cmd_sign(args: argparse.Namespace) -> int:
 
     priv_hex = Path(args.private_key).read_text(encoding="utf-8").strip()
     regions = json.loads(args.regions)
+    chain: dict[str, str] = {}
+    for flag_name, key_name in (
+        ("stablehlo_sha256", "stablehlo_sha256"),
+        ("mlir_aie_sha256", "mlir_aie_sha256"),
+        ("insts_bin_sha256", "insts_bin_sha256"),
+        ("conformance_digest_sha256", "conformance_digest_sha256"),
+        ("aie_toolchain_version", "aie_toolchain_version"),
+        ("aeneas_proof_sha256", "aeneas_proof_sha256"),
+        ("kraken_proof_sha256", "kraken_proof_sha256"),
+    ):
+        val = getattr(args, flag_name, None)
+        if val:
+            chain[key_name] = val
+
     payload = build_receipt_payload(
         artifact_path=artifact_path,
         artifact_display_path=display_path,
@@ -407,6 +440,7 @@ def _cmd_sign(args: argparse.Namespace) -> int:
         kraken_panic_free_verified=args.kraken_panic_free,
         miri_c_abi_verified=args.miri_c_abi,
         xdna2_hw_conformance=args.hw_status,
+        compilation_chain=chain or None,
     )
     envelope = sign_receipt_payload(payload, bytes.fromhex(priv_hex))
     out_path = Path(args.output)
@@ -476,6 +510,13 @@ def main(argv: list[str] | None = None) -> int:
     p_sign.add_argument("--kraken-panic-free", action="store_true")
     p_sign.add_argument("--miri-c-abi", action="store_true")
     p_sign.add_argument("--hw-status", default="skipped_no_hardware")
+    p_sign.add_argument("--stablehlo-sha256")
+    p_sign.add_argument("--mlir-aie-sha256")
+    p_sign.add_argument("--insts-bin-sha256")
+    p_sign.add_argument("--conformance-digest-sha256")
+    p_sign.add_argument("--aie-toolchain-version")
+    p_sign.add_argument("--aeneas-proof-sha256")
+    p_sign.add_argument("--kraken-proof-sha256")
     p_sign.set_defaults(func=_cmd_sign)
 
     p_ver = sub.add_parser("verify", help="Verify signed receipt against disk artifact")
