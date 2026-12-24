@@ -281,7 +281,7 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
                     "return value count does not match type count".into(),
                 ));
             }
-            for (v, t) in val_names.into_iter().zip(type_strs.into_iter()) {
+            for (v, t) in val_names.into_iter().zip(type_strs) {
                 let declared_ty = parse_tensor_type(t)?;
                 let found_ty = lookup_ssa(&env, v)?;
                 if found_ty != declared_ty {

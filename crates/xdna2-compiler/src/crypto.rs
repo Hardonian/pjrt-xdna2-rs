@@ -54,7 +54,7 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, CryptoError> {
     }
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
+    for chunk in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(chunk[0])?;
         let lo = hex_nibble(chunk[1])?;
         out.push((hi << 4) | lo);
@@ -101,8 +101,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for block in padded.chunks_exact(64) {
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
+    for block in padded.as_chunks::<64>().0 {
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
@@ -198,8 +198,8 @@ pub fn sha512(slices: &[&[u8]]) -> [u8; 64] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u64; 80];
-    for block in padded.chunks_exact(128) {
-        for (i, chunk) in block.chunks_exact(8).enumerate() {
+    for block in padded.as_chunks::<128>().0 {
+        for (i, chunk) in block.as_chunks::<8>().0.iter().enumerate() {
             w[i] = u64::from_be_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]);

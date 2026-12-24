@@ -45,23 +45,31 @@ fn decode_to_f32(data: &TensorData) -> Result<Vec<f32>, ExecError> {
     match data.ty.dtype {
         DType::F32 => Ok(data
             .bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect()),
         DType::Bf16 => Ok(data
             .bytes
-            .chunks_exact(2)
-            .map(|c| bf16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| bf16_to_f32(u16::from_le_bytes(*c)))
             .collect()),
         DType::I32 => Ok(data
             .bytes
-            .chunks_exact(4)
-            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| i32::from_le_bytes(*c) as f32)
             .collect()),
         DType::I16 => Ok(data
             .bytes
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c) as f32)
             .collect()),
         DType::I8 => Ok(data.bytes.iter().map(|&b| (b as i8) as f32).collect()),
         DType::F16 => Err(ExecError::UnsupportedDType(DType::F16)),

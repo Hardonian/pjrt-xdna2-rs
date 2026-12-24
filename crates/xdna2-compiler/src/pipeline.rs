@@ -174,19 +174,19 @@ module @rms_norm_f32 {
 
     #[test]
     fn pipeline_rejects_unsupported_ops_dynamic_shapes_and_bad_dtypes() {
-        let dynamic = b"module @dyn { func.func @main(%a: tensor<?xf32>) -> (tensor<?xf32>) { return %a : tensor<?xf32> } }";
+        let dynamic = b"module @dyn {\n  func.func @main(%a: tensor<?xf32>) -> (tensor<?xf32>) {\n    return %a : tensor<?xf32>\n  }\n}\n";
         assert!(matches!(
             compile_stablehlo_to_xdna2(dynamic, &CompileOptions::default()),
             Err(CompileError::StableHlo(StableHloError::InvalidShape(_)))
         ));
 
-        let bad_op = b"module @bad { func.func @main(%a: tensor<16xf32>, %b: tensor<16xf32>) -> (tensor<16xf32>) { %0 = stablehlo.fft %a, %b : tensor<16xf32>\n return %0 : tensor<16xf32> } }";
+        let bad_op = b"module @bad {\n  func.func @main(%a: tensor<16xf32>, %b: tensor<16xf32>) -> (tensor<16xf32>) {\n    %0 = stablehlo.fft %a, %b : tensor<16xf32>\n    return %0 : tensor<16xf32>\n  }\n}\n";
         assert!(matches!(
             compile_stablehlo_to_xdna2(bad_op, &CompileOptions::default()),
             Err(CompileError::StableHlo(StableHloError::UnsupportedOp(_)))
         ));
 
-        let bad_dtype = b"module @f64 { func.func @main(%a: tensor<16xf64>) -> (tensor<16xf64>) { return %a : tensor<16xf64> } }";
+        let bad_dtype = b"module @f64 {\n  func.func @main(%a: tensor<16xf64>) -> (tensor<16xf64>) {\n    return %a : tensor<16xf64>\n  }\n}\n";
         assert!(matches!(
             compile_stablehlo_to_xdna2(bad_dtype, &CompileOptions::default()),
             Err(CompileError::StableHlo(StableHloError::UnsupportedDType(_)))
