@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Isolated 5-Stage Judge Harness (Host Mock + Sealed Holdout)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  judge-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install llvm-objdump and Python test dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y llvm
+          python3 -m pip install pytest cryptography numpy
+
+      - name: Run 5-stage judge harness (Stages 0, 1, 2, 4 unconditional; Stage 3 fail-closed when secret configured)
+        env:
+          XDNA2_PRIVATE_HOLDOUT_B64: ${{ secrets.XDNA2_PRIVATE_HOLDOUT_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${XDNA2_PRIVATE_HOLDOUT_B64:-}" ]; then
+            HOLDOUT_FILE="${RUNNER_TEMP}/xdna2_sealed_holdout.json"
+            umask 077
+            printf '%s' "${XDNA2_PRIVATE_HOLDOUT_B64}" | base64 -d > "${HOLDOUT_FILE}"
+            python3 scripts/holdout_tools.py validate --manifest "${HOLDOUT_FILE}" > /dev/null
+            python3 scripts/judge_harness.py \
+              --repo-dir . \
+              --private-holdout "${HOLDOUT_FILE}" \
+              --require-private-holdout \
+              --stage4-seed 20261228 \
+              | tee "${RUNNER_TEMP}/judge_report.json"
+          else
+            python3 scripts/judge_harness.py \
+              --repo-dir . \
+              --stage4-seed 20261228 \
+              | tee "${RUNNER_TEMP}/judge_report.json"
+          fi
+
+      - name: Verify honest host-mock tagging (silicon_measured must be false)
+        run: |
+          python3 -c '
+          import json, os, pathlib
+          report = json.loads(pathlib.Path(os.environ["RUNNER_TEMP"], "judge_report.json").read_text())
+          assert report["overall_status"] == "PASS", report
+          assert report["execution_tier"] == "host_mock_cdylib"
+          assert report["silicon_measured"] is False
+          s3 = next(s for s in report["stages"] if s["stage"] == 3)
+          assert set(s3.keys()) == {"stage", "name", "status", "holdout_manifest_sha256"}
+          '
+
+      - name: Shred temporary sealed holdout file (always)
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/xdna2_sealed_holdout.json"

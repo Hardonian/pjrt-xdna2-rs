@@ -5,3 +5,8 @@
 .pytest_cache/
 __pycache__/
 *.py[cod]
+# Sealed Stage 3 private holdout fixtures (never commit real holdouts)
+/private_holdouts/
+/.sealed/
+*.sealed-holdout.json
+sealed_holdout.json

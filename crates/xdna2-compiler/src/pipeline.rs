@@ -9,7 +9,10 @@ use crate::crypto::sha256_hex;
 use crate::dma_schedule::{build_and_verify_dma_schedule, VerifiedDmaSchedule};
 use crate::mlir_aie::{emit_aie2p_cpp_kernel, emit_mlir_aie};
 use crate::partition::{partition_and_fuse, PartitionedGraph};
-use crate::sram_alloc::{allocate_and_verify_sram, SramAllocError, VerifiedSramAllocation};
+use crate::sram_alloc::{
+    allocate_and_verify_sram_with_mode, ComputeTilePlacementMode, SramAllocError,
+    VerifiedSramAllocation,
+};
 use crate::stablehlo::{parse_stablehlo, StableHloError, StableHloModule};
 use crate::tiling::{compute_tiling_plan, TilingPlan};
 
@@ -18,6 +21,7 @@ use crate::tiling::{compute_tiling_plan, TilingPlan};
 pub struct CompileOptions {
     pub target_triple: String,
     pub opt_level: u8,
+    pub compute_tile_placement: ComputeTilePlacementMode,
 }
 
 impl Default for CompileOptions {
@@ -25,6 +29,7 @@ impl Default for CompileOptions {
         Self {
             target_triple: "aie2p-amd-xdna2".to_string(),
             opt_level: 2,
+            compute_tile_placement: ComputeTilePlacementMode::SequentialPacked64B,
         }
     }
 }
@@ -68,13 +73,15 @@ impl std::error::Error for CompileError {}
 /// SRAM partition, 4D DMA schedule, MLIR-AIE text, and AIE2P C++ kernel template.
 pub fn compile_stablehlo_to_xdna2(
     program_bytes: &[u8],
-    _options: &CompileOptions,
+    options: &CompileOptions,
 ) -> Result<CompiledXdna2Artifact, CompileError> {
     let stablehlo_sha256 = sha256_hex(program_bytes);
     let module = parse_stablehlo(program_bytes).map_err(CompileError::StableHlo)?;
     let partitioned = partition_and_fuse(&module);
     let tiling = compute_tiling_plan(&module, &partitioned);
-    let sram_allocation = allocate_and_verify_sram(&tiling).map_err(CompileError::SramAlloc)?;
+    let sram_allocation =
+        allocate_and_verify_sram_with_mode(&tiling, options.compute_tile_placement)
+            .map_err(CompileError::SramAlloc)?;
     let dma_schedule =
         build_and_verify_dma_schedule(&sram_allocation).map_err(CompileError::DmaConformance)?;
     let mlir_aie_ir = emit_mlir_aie(&partitioned, &sram_allocation, &dma_schedule);
@@ -366,5 +373,54 @@ module @rms_norm_f32 {
         // Subgraphs: [add(%a)], [dot_general], [add+multiply fused], [rms_norm] => 4 subgraphs
         assert_eq!(art_mixed.partitioned.subgraphs.len(), 4);
         assert_eq!(art_mixed.partitioned.subgraphs[2].ops.len(), 2);
+    }
+
+    #[test]
+    fn pipeline_supports_default_sequential_and_opt_in_bank_separated_compute_tile_modes() {
+        // Default mode stays backward-compatible with SIM-MLIR-01 (64 B sequential packing)
+        let seq = compile_stablehlo_to_xdna2(SAMPLE_ADD_MUL.as_bytes(), &CompileOptions::default())
+            .expect("default sequential mode compiles");
+        assert_eq!(
+            seq.sram_allocation.compute_tile_placement,
+            ComputeTilePlacementMode::SequentialPacked64B
+        );
+        for expected in ["address = 0 : i32", "address = 256 : i32", "address = 512 : i32", "address = 768 : i32"] {
+            assert!(seq.mlir_aie_ir.contains(expected), "missing {expected}");
+        }
+
+        // Opt-in bank-separated mode aligns every ComputeTile slot to 8 KiB bank stride
+        let bank_opts = CompileOptions {
+            compute_tile_placement: ComputeTilePlacementMode::BankSeparated8KiB,
+            ..CompileOptions::default()
+        };
+        let banked = compile_stablehlo_to_xdna2(SAMPLE_ADD_MUL.as_bytes(), &bank_opts)
+            .expect("bank-separated mode compiles");
+        assert_eq!(
+            banked.sram_allocation.compute_tile_placement,
+            ComputeTilePlacementMode::BankSeparated8KiB
+        );
+        assert_eq!(banked.sram_allocation.compute_tile_align_bytes, 8_192);
+        for expected in [
+            "address = 0 : i32",
+            "address = 8192 : i32",
+            "address = 16384 : i32",
+            "address = 24576 : i32",
+        ] {
+            assert!(banked.mlir_aie_ir.contains(expected), "missing {expected}");
+        }
+        assert_ne!(seq.mlir_aie_sha256, banked.mlir_aie_sha256);
+
+        // Exact 64 KiB boundary (4 x 16 KiB) compiles cleanly under BankSeparated8KiB
+        let exact_64k = b"module @exact_64k_banked {\n  func.func @main(%a: tensor<4096xf32>, %b: tensor<4096xf32>) -> (tensor<4096xf32>) {\n    %0 = stablehlo.add %a, %b : tensor<4096xf32>\n    return %0 : tensor<4096xf32>\n  }\n}\n";
+        let banked_64k = compile_stablehlo_to_xdna2(exact_64k, &bank_opts)
+            .expect("exact 64 KiB bank-separated compiles");
+        assert_eq!(banked_64k.sram_allocation.compute_tile_total_bytes, 65_536);
+        let offsets: Vec<u64> = banked_64k
+            .sram_allocation
+            .compute_tile_slots
+            .iter()
+            .map(|s| s.region.offset)
+            .collect();
+        assert_eq!(offsets, vec![0, 16_384, 32_768, 49_152]);
     }
 }

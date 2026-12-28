@@ -42,6 +42,9 @@ def U64Max : Nat := 2 ^ 64 - 1
 
 4. **All-Pairs Disjointness (`check_all_disjoint_spec`):**
    If `check_all_disjoint regions = .ok ()` then:
+   - `∀ i < regions.len, regions[i].size.val > 0 ∧
+       regions[i].offset.val + regions[i].size.val ≤ U64Max`
+     (enforced including 1-element slices via `region_end(a)?` in `check_disjoint_after`)
    - `∀ i j, i < j → j < regions.len →
        NonOverlapping regions[i].offset.val regions[i].size.val
                       regions[j].offset.val regions[j].size.val`

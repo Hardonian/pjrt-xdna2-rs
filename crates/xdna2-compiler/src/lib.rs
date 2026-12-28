@@ -20,3 +20,4 @@ pub mod stablehlo;
 pub mod tiling;
 
 pub use pipeline::{compile_stablehlo_to_xdna2, CompileError, CompileOptions, CompiledXdna2Artifact};
+pub use sram_alloc::ComputeTilePlacementMode;

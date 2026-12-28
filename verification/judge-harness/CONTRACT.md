@@ -96,15 +96,27 @@ The Stage 3 object MUST contain **only** the keys `{"stage", "name", "status", "
 
 ---
 
-## 4. Invocation Commands
+## 4. Sealed Holdout Authoring & CI Wiring
+
+1. **Gitignore Policy:** Real sealed holdouts (`private_holdouts/`, `.sealed/`, `*.sealed-holdout.json`, `sealed_holdout.json`) are strictly gitignored and MUST NOT be committed to the repository.
+2. **Schema Validator & Synthetic Sample Generator (`scripts/holdout_tools.py`):**
+   - Validates `schema_version = "xdna2-private-holdout/v1"`, non-empty `cases`, allowed `kind` values (`execute_f32`, `expect_compile_reject`), positive tensor shapes matching flattened lengths, finite float inputs/outputs, and non-negative tolerances.
+   - `generate-sample` writes synthetic drills strictly outside `tests/` (defaulting to gitignored `private_holdouts/sample.sealed-holdout.json`).
+3. **GitHub Actions CI (`.github/workflows/judge-harness.yml`):**
+   - Runs Stages 0, 1, 2, and 4 unconditionally with `"execution_tier": "host_mock_cdylib"` and `"silicon_measured": false`.
+   - When repository secret `XDNA2_PRIVATE_HOLDOUT_B64` is configured, decodes it to `$RUNNER_TEMP/xdna2_sealed_holdout.json` (`umask 077`), validates schema silently, invokes `--require-private-holdout` (fail-closed), verifies Stage 3 emits only the 4 whitelisted keys, and removes the temp file in `if: always()`.
+
+## 5. Invocation Commands
 
 ```powershell
 # Standard local run (Stages 0-2, Stage 3 SKIPPED unless holdout mounted, Stage 4 host_mock_cdylib)
-python scripts/judge_harness.py --repo-dir .
+python scripts/judge_harness.py --repo-dir . --stage4-seed 20261228
 
-# Full CI / sealed-judge run with external private holdout (fails if holdout unmounted)
-python scripts/judge_harness.py --repo-dir . --private-holdout /sealed/xdna2_holdout.json --require-private-holdout
+# Generate and validate a local gitignored synthetic drill fixture, then run Stage 3 fail-closed
+python scripts/holdout_tools.py generate-sample --output private_holdouts/sample.sealed-holdout.json
+python scripts/holdout_tools.py validate --manifest private_holdouts/sample.sealed-holdout.json
+python scripts/judge_harness.py --repo-dir . --private-holdout private_holdouts/sample.sealed-holdout.json --require-private-holdout --stage4-seed 20261228
 
-# Verify harness itself (including Stage 3 non-leakage and Stage 4 cheater detection tests)
+# Verify harness itself (including Stage 3 PASS+FAIL zero-leakage and Stage 4 cheater detection tests)
 python -m pytest -v tests/test_judge_harness.py
 ```
