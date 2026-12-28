@@ -606,5 +606,210 @@ mod tests {
                 region_end: 128 + 1024,
             })
         );
+        // Exact region boundary succeeds
+        assert_eq!(
+            validate_vector_access(region, 960, 64, XDNA2_AIE2P_SPEC.vector_wide_align_bytes),
+            Ok(128 + 1024)
+        );
+        // Zero length, invalid alignment, zero-size region, and overflow fail closed
+        assert_eq!(
+            validate_vector_access(region, 0, 0, 64),
+            Err(ConformanceError::UnalignedVectorLength {
+                length_bytes: 0,
+                vector_align: 64,
+            })
+        );
+        assert_eq!(
+            validate_vector_access(region, 0, 64, 48),
+            Err(ConformanceError::Sram(SramError::InvalidAlignment { align: 48 }))
+        );
+        assert_eq!(
+            validate_vector_access(SramRegion { offset: 0, size: 0 }, 0, 64, 64),
+            Err(ConformanceError::Sram(SramError::ZeroSize))
+        );
+        assert_eq!(
+            validate_vector_access(region, u64::MAX, 64, 64),
+            Err(ConformanceError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn dma_4d_bd_boundary_and_overflow_checks() {
+        let region = SramRegion {
+            offset: 64,
+            size: 256,
+        };
+        // Zero-stride broadcast (count > 1, stride = 0) is legal and touches only elem_bytes
+        let broadcast_bd = DmaBufferDescriptor {
+            region,
+            base_offset_in_region: 0,
+            elem_bytes: 16,
+            dims: [
+                DmaDim { count: 16, stride_elems: 0 },
+                DmaDim { count: 1, stride_elems: 0 },
+                DmaDim { count: 1, stride_elems: 0 },
+                DmaDim { count: 1, stride_elems: 0 },
+            ],
+            dma_align_bytes: XDNA2_AIE2P_SPEC.dma_stream_align_bytes,
+        };
+        assert_eq!(validate_dma_bd_bounds(&broadcast_bd), Ok(80));
+
+        // Exact region end fit (16 beats x 16 B = 256 B -> 64 + 256 = 320)
+        let exact_bd = DmaBufferDescriptor {
+            dims: [
+                DmaDim { count: 16, stride_elems: 1 },
+                DmaDim { count: 1, stride_elems: 0 },
+                DmaDim { count: 1, stride_elems: 0 },
+                DmaDim { count: 1, stride_elems: 0 },
+            ],
+            ..broadcast_bd
+        };
+        assert_eq!(validate_dma_bd_bounds(&exact_bd), Ok(320));
+
+        // Zero elem_bytes, zero dim count, unaligned base, invalid align, and overflow
+        assert_eq!(
+            validate_dma_bd_bounds(&DmaBufferDescriptor { elem_bytes: 0, ..exact_bd }),
+            Err(ConformanceError::ZeroElementSize)
+        );
+        assert_eq!(
+            validate_dma_bd_bounds(&DmaBufferDescriptor {
+                dims: [
+                    DmaDim { count: 1, stride_elems: 0 },
+                    DmaDim { count: 0, stride_elems: 0 },
+                    DmaDim { count: 1, stride_elems: 0 },
+                    DmaDim { count: 1, stride_elems: 0 },
+                ],
+                ..exact_bd
+            }),
+            Err(ConformanceError::ZeroDimensionCount { dim_index: 1 })
+        );
+        assert_eq!(
+            validate_dma_bd_bounds(&DmaBufferDescriptor {
+                base_offset_in_region: 4,
+                ..exact_bd
+            }),
+            Err(ConformanceError::UnalignedDmaBase { addr: 68, align: 16 })
+        );
+        assert_eq!(
+            validate_dma_bd_bounds(&DmaBufferDescriptor {
+                dma_align_bytes: 3,
+                ..exact_bd
+            }),
+            Err(ConformanceError::Sram(SramError::InvalidAlignment { align: 3 }))
+        );
+        assert_eq!(
+            validate_dma_bd_bounds(&DmaBufferDescriptor {
+                dims: [
+                    DmaDim { count: u64::MAX, stride_elems: 1 },
+                    DmaDim { count: 1, stride_elems: 0 },
+                    DmaDim { count: 1, stride_elems: 0 },
+                    DmaDim { count: 1, stride_elems: 0 },
+                ],
+                ..exact_bd
+            }),
+            Err(ConformanceError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn lifetimes_and_compute_tile_bank_boundaries() {
+        // Concurrent reads on same region are race-free
+        let concurrent_reads = [
+            BufferLifetimeAccess {
+                region_index: 0,
+                start_epoch: 0,
+                end_epoch: 2,
+                kind: BufferAccessKind::KernelRead,
+                lock_id: None,
+            },
+            BufferLifetimeAccess {
+                region_index: 0,
+                start_epoch: 1,
+                end_epoch: 3,
+                kind: BufferAccessKind::TileDmaRead,
+                lock_id: Some(1),
+            },
+        ];
+        assert_eq!(validate_buffer_lifetimes(1, &concurrent_reads), Ok(()));
+        assert_eq!(validate_buffer_lifetimes(0, &[]), Ok(()));
+
+        // Invalid epoch window (start == end) and out-of-bounds region_index
+        assert_eq!(
+            validate_buffer_lifetimes(
+                1,
+                &[BufferLifetimeAccess {
+                    region_index: 0,
+                    start_epoch: 2,
+                    end_epoch: 2,
+                    kind: BufferAccessKind::KernelRead,
+                    lock_id: None,
+                }]
+            ),
+            Err(ConformanceError::InvalidEpochWindow { access_index: 0 })
+        );
+        assert_eq!(
+            validate_buffer_lifetimes(
+                1,
+                &[BufferLifetimeAccess {
+                    region_index: 1,
+                    start_epoch: 0,
+                    end_epoch: 1,
+                    kind: BufferAccessKind::KernelRead,
+                    lock_id: None,
+                }]
+            ),
+            Err(ConformanceError::RegionIndexOutOfBounds {
+                access_index: 0,
+                region_index: 1,
+                num_regions: 1,
+            })
+        );
+
+        // ComputeTile (8 x 8 KiB) bank-free vs bank-0 conflict vs wrap-around conflict
+        let ct = BankGeometry::xdna2_compute_tile();
+        let ct_clean = [
+            ConcurrentPortAccess { port_id: 0, addr: 0, access_bytes: 64 },
+            ConcurrentPortAccess { port_id: 1, addr: 8_192, access_bytes: 64 },
+            ConcurrentPortAccess { port_id: 2, addr: 16_384, access_bytes: 64 },
+            ConcurrentPortAccess { port_id: 3, addr: 24_576, access_bytes: 64 },
+        ];
+        assert_eq!(check_memory_tile_bank_conflicts(ct, &ct_clean), Ok(()));
+
+        // Bank wrap-around: addr 0 (bank 0) collides with addr 65_536 (bank 8 % 8 == 0)
+        let ct_wrap = [
+            ConcurrentPortAccess { port_id: 0, addr: 0, access_bytes: 64 },
+            ConcurrentPortAccess { port_id: 1, addr: 65_536, access_bytes: 64 },
+        ];
+        assert_eq!(
+            check_memory_tile_bank_conflicts(ct, &ct_wrap),
+            Err(ConformanceError::BankConflict {
+                port_a: 0,
+                port_b: 1,
+                bank_id: 0,
+            })
+        );
+
+        // Invalid bank geometry, zero access bytes, and address overflow
+        assert_eq!(
+            check_memory_tile_bank_conflicts(
+                BankGeometry { bank_size_bytes: 8_192, num_banks: 65 },
+                &[]
+            ),
+            Err(ConformanceError::InvalidBankGeometry)
+        );
+        assert_eq!(
+            check_memory_tile_bank_conflicts(
+                ct,
+                &[ConcurrentPortAccess { port_id: 7, addr: 0, access_bytes: 0 }]
+            ),
+            Err(ConformanceError::ZeroAccessBytes { port_id: 7 })
+        );
+        assert_eq!(
+            check_memory_tile_bank_conflicts(
+                ct,
+                &[ConcurrentPortAccess { port_id: 7, addr: u64::MAX, access_bytes: 2 }]
+            ),
+            Err(ConformanceError::ArithmeticOverflow)
+        );
     }
 }

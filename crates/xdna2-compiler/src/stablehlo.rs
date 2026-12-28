@@ -140,6 +140,7 @@ pub enum StableHloError {
     UnsupportedDType(String),
     InvalidShape(String),
     SyntaxError(String),
+    DuplicateSsa(String),
     UnknownOperand(String),
     TypeMismatch(String),
 }
@@ -156,6 +157,7 @@ impl fmt::Display for StableHloError {
             StableHloError::UnsupportedDType(dt) => write!(f, "unsupported dtype: {dt}"),
             StableHloError::InvalidShape(msg) => write!(f, "invalid tensor shape: {msg}"),
             StableHloError::SyntaxError(msg) => write!(f, "StableHLO syntax error: {msg}"),
+            StableHloError::DuplicateSsa(ssa) => write!(f, "duplicate SSA definition: {ssa}"),
             StableHloError::UnknownOperand(op) => write!(f, "undefined SSA operand: {op}"),
             StableHloError::TypeMismatch(msg) => write!(f, "type/shape mismatch: {msg}"),
         }
@@ -221,8 +223,10 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
     let mut inputs: Vec<(String, TensorType)> = Vec::new();
     let mut ops: Vec<StableHloOp> = Vec::new();
     let mut outputs: Vec<(String, TensorType)> = Vec::new();
+    let mut declared_returns: Option<Vec<TensorType>> = None;
     let mut env: Vec<(String, TensorType)> = Vec::new();
     let mut saw_func = false;
+    let mut saw_return = false;
 
     for raw_line in text.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
@@ -243,6 +247,11 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
             continue;
         }
         if line.starts_with("func.func") {
+            if saw_func {
+                return Err(StableHloError::SyntaxError(
+                    "multiple func.func headers are not supported".into(),
+                ));
+            }
             saw_func = true;
             let open = line
                 .find('(')
@@ -257,20 +266,45 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
                     let (name, ty_str) = arg.split_once(':').ok_or_else(|| {
                         StableHloError::SyntaxError(format!("malformed arg: {arg}"))
                     })?;
-                    let ssa = name.trim().to_string();
-                    if !ssa.starts_with('%') {
+                    let ssa = name.trim();
+                    if !is_valid_ssa_name(ssa) {
                         return Err(StableHloError::SyntaxError(format!(
-                            "arg name must start with `%`: {ssa}"
+                            "invalid SSA argument name: {ssa}"
                         )));
                     }
+                    if env.iter().any(|(k, _)| k == ssa) {
+                        return Err(StableHloError::DuplicateSsa(ssa.to_string()));
+                    }
                     let ty = parse_tensor_type(ty_str)?;
-                    inputs.push((ssa.clone(), ty.clone()));
-                    env.push((ssa, ty));
+                    inputs.push((ssa.to_string(), ty.clone()));
+                    env.push((ssa.to_string(), ty));
+                }
+            }
+            let after_args = line[close + 1..].trim();
+            if let Some(ret_sig) = after_args.strip_prefix("->") {
+                let sig_body = ret_sig.trim().trim_end_matches('{').trim();
+                let inner = sig_body
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .unwrap_or(sig_body)
+                    .trim();
+                if !inner.is_empty() {
+                    let mut sig_types = Vec::new();
+                    for ty_token in inner.split(',') {
+                        sig_types.push(parse_tensor_type(ty_token)?);
+                    }
+                    declared_returns = Some(sig_types);
                 }
             }
             continue;
         }
         if let Some(ret_rest) = line.strip_prefix("return ") {
+            if saw_return {
+                return Err(StableHloError::SyntaxError(
+                    "multiple return statements in function".into(),
+                ));
+            }
+            saw_return = true;
             let (vals_part, types_part) = ret_rest
                 .split_once(':')
                 .ok_or_else(|| StableHloError::SyntaxError("return missing `:` type".into()))?;
@@ -284,12 +318,24 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
             for (v, t) in val_names.into_iter().zip(type_strs) {
                 let declared_ty = parse_tensor_type(t)?;
                 let found_ty = lookup_ssa(&env, v)?;
-                if found_ty != declared_ty {
+                if *found_ty != declared_ty {
                     return Err(StableHloError::TypeMismatch(format!(
                         "return {v} has type {found_ty:?} but declared {declared_ty:?}"
                     )));
                 }
                 outputs.push((v.to_string(), declared_ty));
+            }
+            if let Some(ref sig_types) = declared_returns {
+                if sig_types.len() != outputs.len()
+                    || sig_types
+                        .iter()
+                        .zip(outputs.iter())
+                        .any(|(sig_ty, (_, out_ty))| sig_ty != out_ty)
+                {
+                    return Err(StableHloError::TypeMismatch(
+                        "return types do not match func.func signature".into(),
+                    ));
+                }
             }
             continue;
         }
@@ -297,7 +343,16 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
             let (lhs, rhs) = line
                 .split_once('=')
                 .ok_or_else(|| StableHloError::SyntaxError(format!("expected `=` in {line}")))?;
-            let result_name = lhs.trim().to_string();
+            let result_ssa = lhs.trim();
+            if !is_valid_ssa_name(result_ssa) {
+                return Err(StableHloError::SyntaxError(format!(
+                    "invalid SSA result name: {result_ssa}"
+                )));
+            }
+            if env.iter().any(|(k, _)| k == result_ssa) {
+                return Err(StableHloError::DuplicateSsa(result_ssa.to_string()));
+            }
+            let result_name = result_ssa.to_string();
             let (op_and_args, ty_str) = rhs
                 .rsplit_once(':')
                 .ok_or_else(|| StableHloError::SyntaxError(format!("missing `:` type in {line}")))?;
@@ -350,10 +405,31 @@ pub fn parse_stablehlo(program_bytes: &[u8]) -> Result<StableHloModule, StableHl
     })
 }
 
-fn lookup_ssa(env: &[(String, TensorType)], name: &str) -> Result<TensorType, StableHloError> {
+fn is_valid_ssa_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('%') else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn is_valid_dot_result_dtype(input: DType, output: DType) -> bool {
+    input == output
+        || matches!(
+            (input, output),
+            (DType::Bf16 | DType::F16, DType::F32) | (DType::I8 | DType::I16, DType::I32)
+        )
+}
+
+fn lookup_ssa<'a>(
+    env: &'a [(String, TensorType)],
+    name: &str,
+) -> Result<&'a TensorType, StableHloError> {
     env.iter()
         .find(|(k, _)| k == name)
-        .map(|(_, ty)| ty.clone())
+        .map(|(_, ty)| ty)
         .ok_or_else(|| StableHloError::UnknownOperand(name.to_string()))
 }
 
@@ -374,7 +450,7 @@ fn validate_op_semantics(
             }
             let lhs = lookup_ssa(env, &operands[0])?;
             let rhs = lookup_ssa(env, &operands[1])?;
-            if lhs != rhs || lhs != *result_type {
+            if lhs != rhs || lhs != result_type {
                 return Err(StableHloError::TypeMismatch(format!(
                     "{} requires matching operand/result types",
                     kind.op_name()
@@ -408,6 +484,12 @@ fn validate_op_semantics(
                     "matmul operands must share dtype".into(),
                 ));
             }
+            if !is_valid_dot_result_dtype(lhs.dtype, result_type.dtype) {
+                return Err(StableHloError::TypeMismatch(format!(
+                    "unsupported matmul accumulation dtype: {:?} -> {:?}",
+                    lhs.dtype, result_type.dtype
+                )));
+            }
         }
         StableHloOpKind::RmsNorm => {
             if operands.len() != 2 {
@@ -421,13 +503,13 @@ fn validate_op_semantics(
                 .shape
                 .last()
                 .ok_or_else(|| StableHloError::InvalidShape("rms_norm input rank >= 1".into()))?;
-            if w.shape != vec![last_dim] {
+            if w.shape.as_slice() != [last_dim] {
                 return Err(StableHloError::TypeMismatch(format!(
                     "rms_norm weight shape {:?} must match last dim [{}]",
                     w.shape, last_dim
                 )));
             }
-            if x != *result_type || x.dtype != w.dtype {
+            if x != result_type || x.dtype != w.dtype {
                 return Err(StableHloError::TypeMismatch(
                     "rms_norm dtype/output shape mismatch".into(),
                 ));

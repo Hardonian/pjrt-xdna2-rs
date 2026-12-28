@@ -65,17 +65,22 @@ pub fn allocate_and_verify_sram(plan: &TilingPlan) -> Result<VerifiedSramAllocat
     // 1. Compute tile ping-pong slots: in_ping, in_pong, out_ping, out_pong
     let mut cursor: u64 = 0;
     let mut compute_slots = Vec::with_capacity(4);
-    for (name, sz) in [
+    let mut compute_regions = [SramRegion { offset: 0, size: 0 }; 4];
+    for (idx, (name, sz)) in [
         ("in_ping", in_size),
         ("in_pong", in_size),
         ("out_ping", out_size),
         ("out_pong", out_size),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (region, next_c) =
             next_aligned_region(cursor, sz, vec_align, compute_limit).map_err(SramAllocError::Kernel)?;
         // Confirm AIE2P 512-bit vector access fits cleanly inside each region
         validate_vector_access(region, 0, vec_align, vec_align)
             .map_err(SramAllocError::Conformance)?;
+        compute_regions[idx] = region;
         compute_slots.push(NamedSramSlot {
             name: name.to_string(),
             region,
@@ -83,7 +88,6 @@ pub fn allocate_and_verify_sram(plan: &TilingPlan) -> Result<VerifiedSramAllocat
         cursor = next_c;
     }
 
-    let compute_regions: Vec<SramRegion> = compute_slots.iter().map(|s| s.region).collect();
     let compute_total =
         validate_partition(&compute_regions, vec_align, compute_limit).map_err(SramAllocError::Kernel)?;
 
@@ -98,9 +102,13 @@ pub fn allocate_and_verify_sram(plan: &TilingPlan) -> Result<VerifiedSramAllocat
 
     let mut mem_cursor: u64 = 0;
     let mut mem_slots = Vec::with_capacity(3);
-    for name in ["mem_in_a", "mem_in_b", "mem_out"] {
+    let mut mem_regions = [SramRegion { offset: 0, size: 0 }; 3];
+    for (idx, name) in ["mem_in_a", "mem_in_b", "mem_out"].into_iter().enumerate() {
         let (region, next_c) = next_aligned_region(mem_cursor, mem_stage, mem_bank_align, mem_limit)
             .map_err(SramAllocError::Kernel)?;
+        validate_vector_access(region, 0, vec_align, vec_align)
+            .map_err(SramAllocError::Conformance)?;
+        mem_regions[idx] = region;
         mem_slots.push(NamedSramSlot {
             name: name.to_string(),
             region,
@@ -108,9 +116,9 @@ pub fn allocate_and_verify_sram(plan: &TilingPlan) -> Result<VerifiedSramAllocat
         mem_cursor = next_c;
     }
 
-    let mem_regions: Vec<SramRegion> = mem_slots.iter().map(|s| s.region).collect();
+    // Enforce full 32 KiB MemTile bank alignment in `validate_partition` (not just 64 B vector align).
     let mem_total =
-        validate_partition(&mem_regions, vec_align, mem_limit).map_err(SramAllocError::Kernel)?;
+        validate_partition(&mem_regions, mem_bank_align, mem_limit).map_err(SramAllocError::Kernel)?;
 
     // Verify concurrent MemTile DMA ports on (mem_in_a, mem_in_b, mem_out) have zero bank conflicts
     let concurrent_ports = [

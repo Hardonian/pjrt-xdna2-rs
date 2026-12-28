@@ -230,4 +230,141 @@ module @rms_norm_f32 {
             let _ = parse_stablehlo(&buf);
         }
     }
+
+    #[test]
+    fn stablehlo_lowering_boundary_and_fail_closed_checks() {
+        let opts = CompileOptions::default();
+
+        // 1. Empty, invalid UTF-8, missing func.func, missing return
+        assert_eq!(
+            compile_stablehlo_to_xdna2(b"", &opts),
+            Err(CompileError::StableHlo(StableHloError::EmptyProgram))
+        );
+        assert_eq!(
+            compile_stablehlo_to_xdna2(&[0xff, 0xfe, 0x00], &opts),
+            Err(CompileError::StableHlo(StableHloError::InvalidUtf8))
+        );
+        assert_eq!(
+            compile_stablehlo_to_xdna2(b"module @nofunc {\n}\n", &opts),
+            Err(CompileError::StableHlo(StableHloError::MissingFunctionHeader))
+        );
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(
+                b"module @noret {\n  func.func @main(%a: tensor<16xf32>) -> (tensor<16xf32>) {\n  }\n}\n",
+                &opts
+            ),
+            Err(CompileError::StableHlo(StableHloError::SyntaxError(_)))
+        ));
+
+        // 2. Zero dimension, scalar tensor, byte-size u64 overflow
+        let zero_dim = b"module @z {\n  func.func @main(%a: tensor<0xf32>) -> (tensor<0xf32>) {\n    return %a : tensor<0xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(zero_dim, &opts),
+            Err(CompileError::StableHlo(StableHloError::InvalidShape(_)))
+        ));
+        let scalar = b"module @s {\n  func.func @main(%a: tensor<f32>) -> (tensor<f32>) {\n    return %a : tensor<f32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(scalar, &opts),
+            Err(CompileError::StableHlo(StableHloError::InvalidShape(_)))
+        ));
+        let overflow_shape = b"module @ov {\n  func.func @main(%a: tensor<4294967296x4294967296xf32>) -> (tensor<4294967296x4294967296xf32>) {\n    return %a : tensor<4294967296x4294967296xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(overflow_shape, &opts),
+            Err(CompileError::StableHlo(StableHloError::InvalidShape(_)))
+        ));
+
+        // 3. Duplicate SSA arg, duplicate SSA result, bare `%` SSA name, unknown operand
+        let dup_arg = b"module @da {\n  func.func @main(%a: tensor<16xf32>, %a: tensor<16xf32>) -> (tensor<16xf32>) {\n    return %a : tensor<16xf32>\n  }\n}\n";
+        assert_eq!(
+            compile_stablehlo_to_xdna2(dup_arg, &opts),
+            Err(CompileError::StableHlo(StableHloError::DuplicateSsa("%a".into())))
+        );
+        let dup_res = b"module @dr {\n  func.func @main(%a: tensor<16xf32>, %b: tensor<16xf32>) -> (tensor<16xf32>) {\n    %0 = stablehlo.add %a, %b : tensor<16xf32>\n    %0 = stablehlo.multiply %a, %b : tensor<16xf32>\n    return %0 : tensor<16xf32>\n  }\n}\n";
+        assert_eq!(
+            compile_stablehlo_to_xdna2(dup_res, &opts),
+            Err(CompileError::StableHlo(StableHloError::DuplicateSsa("%0".into())))
+        );
+        let bare_ssa = b"module @bare {\n  func.func @main(%a: tensor<16xf32>, %b: tensor<16xf32>) -> (tensor<16xf32>) {\n    % = stablehlo.add %a, %b : tensor<16xf32>\n    return %a : tensor<16xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(bare_ssa, &opts),
+            Err(CompileError::StableHlo(StableHloError::SyntaxError(_)))
+        ));
+        let undef_op = b"module @undef {\n  func.func @main(%a: tensor<16xf32>) -> (tensor<16xf32>) {\n    %0 = stablehlo.add %a, %missing : tensor<16xf32>\n    return %0 : tensor<16xf32>\n  }\n}\n";
+        assert_eq!(
+            compile_stablehlo_to_xdna2(undef_op, &opts),
+            Err(CompileError::StableHlo(StableHloError::UnknownOperand("%missing".into())))
+        );
+
+        // 4. Function return signature mismatch & duplicate return
+        let ret_sig_mismatch = b"module @sig {\n  func.func @main(%a: tensor<16xf32>) -> (tensor<32xf32>) {\n    return %a : tensor<16xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(ret_sig_mismatch, &opts),
+            Err(CompileError::StableHlo(StableHloError::TypeMismatch(_)))
+        ));
+        let dup_ret = b"module @dupret {\n  func.func @main(%a: tensor<16xf32>) -> (tensor<16xf32>) {\n    return %a : tensor<16xf32>\n    return %a : tensor<16xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(dup_ret, &opts),
+            Err(CompileError::StableHlo(StableHloError::SyntaxError(_)))
+        ));
+
+        // 5. DotGeneral rank != 2, K-mismatch, invalid result dtype vs valid widening accumulation
+        let dot_rank3 = b"module @d3 {\n  func.func @main(%a: tensor<2x4x8xbf16>, %b: tensor<2x8x4xbf16>) -> (tensor<2x4x4xbf16>) {\n    %0 = stablehlo.dot_general %a, %b : tensor<2x4x4xbf16>\n    return %0 : tensor<2x4x4xbf16>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(dot_rank3, &opts),
+            Err(CompileError::StableHlo(StableHloError::InvalidShape(_)))
+        ));
+        let dot_bad_k = b"module @dk {\n  func.func @main(%a: tensor<16x32xbf16>, %b: tensor<16x16xbf16>) -> (tensor<16x16xbf16>) {\n    %0 = stablehlo.dot_general %a, %b : tensor<16x16xbf16>\n    return %0 : tensor<16x16xbf16>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(dot_bad_k, &opts),
+            Err(CompileError::StableHlo(StableHloError::TypeMismatch(_)))
+        ));
+        let dot_bad_acc = b"module @dacc {\n  func.func @main(%a: tensor<16x32xf32>, %b: tensor<32x16xf32>) -> (tensor<16x16xi8>) {\n    %0 = stablehlo.dot_general %a, %b : tensor<16x16xi8>\n    return %0 : tensor<16x16xi8>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(dot_bad_acc, &opts),
+            Err(CompileError::StableHlo(StableHloError::TypeMismatch(_)))
+        ));
+        let dot_widen = b"module @dwiden {\n  func.func @main(%a: tensor<16x32xi8>, %b: tensor<32x16xi8>) -> (tensor<16x16xi32>) {\n    %0 = stablehlo.dot_general %a, %b : tensor<16x16xi32>\n    return %0 : tensor<16x16xi32>\n  }\n}\n";
+        assert!(compile_stablehlo_to_xdna2(dot_widen, &opts).is_ok());
+
+        // 6. RmsNorm weight shape mismatch & dtype mismatch
+        let rms_bad_w = b"module @rw {\n  func.func @main(%x: tensor<4x64xf32>, %w: tensor<32xf32>) -> (tensor<4x64xf32>) {\n    %0 = stablehlo.rms_norm %x, %w : tensor<4x64xf32>\n    return %0 : tensor<4x64xf32>\n  }\n}\n";
+        assert!(matches!(
+            compile_stablehlo_to_xdna2(rms_bad_w, &opts),
+            Err(CompileError::StableHlo(StableHloError::TypeMismatch(_)))
+        ));
+    }
+
+    #[test]
+    fn stablehlo_exact_sram_boundary_large_tiling_passthrough_and_fusion_isolation() {
+        let opts = CompileOptions::default();
+
+        // 1. Exact 64 KiB ComputeTile boundary: 4096 x f32 = 16 KiB per slot x 4 = 65_536 B
+        let exact_64k = b"module @exact_64k {\n  func.func @main(%a: tensor<4096xf32>, %b: tensor<4096xf32>) -> (tensor<4096xf32>) {\n    %0 = stablehlo.add %a, %b : tensor<4096xf32>\n    return %0 : tensor<4096xf32>\n  }\n}\n";
+        let art_64k = compile_stablehlo_to_xdna2(exact_64k, &opts).expect("exact 64 KiB compiles");
+        assert_eq!(art_64k.sram_allocation.compute_tile_total_bytes, 65_536);
+        assert_eq!(art_64k.tiling.subgraphs[0].tile_count, 1);
+        for slot in &art_64k.sram_allocation.mem_tile_slots {
+            assert_eq!(slot.region.offset % 32_768, 0);
+        }
+
+        // 2. Large tensor > 512 KiB (2 MiB) tiles cleanly into multiple ComputeTile & MemTile chunks
+        let big_2m = b"module @big_2m {\n  func.func @main(%a: tensor<524288xf32>, %b: tensor<524288xf32>) -> (tensor<524288xf32>) {\n    %0 = stablehlo.multiply %a, %b : tensor<524288xf32>\n    return %0 : tensor<524288xf32>\n  }\n}\n";
+        let art_big = compile_stablehlo_to_xdna2(big_2m, &opts).expect("2 MiB tensor tiles cleanly");
+        assert_eq!(art_big.sram_allocation.compute_tile_total_bytes, 65_536);
+        assert_eq!(art_big.sram_allocation.mem_tile_total_bytes, 3 * 131_072);
+        assert_eq!(art_big.tiling.subgraphs[0].tile_count, 128);
+
+        // 3. Pass-through 0-op function does not panic
+        let passthrough = b"module @id {\n  func.func @main(%a: tensor<64xf32>) -> (tensor<64xf32>) {\n    return %a : tensor<64xf32>\n  }\n}\n";
+        let art_id = compile_stablehlo_to_xdna2(passthrough, &opts).expect("0-op passthrough compiles");
+        assert!(art_id.partitioned.subgraphs.is_empty());
+        assert_eq!(art_id.sram_allocation.compute_tile_slots.len(), 4);
+
+        // 4. Fusion isolation: different-shape elementwise ops & non-elementwise barriers stay separate
+        let mixed = b"module @mixed {\n  func.func @main(%a: tensor<16x32xbf16>, %b: tensor<32x16xbf16>, %c: tensor<16x16xbf16>, %w: tensor<16xbf16>) -> (tensor<16x16xbf16>) {\n    %0 = stablehlo.add %a, %a : tensor<16x32xbf16>\n    %1 = stablehlo.dot_general %0, %b : tensor<16x16xbf16>\n    %2 = stablehlo.add %1, %c : tensor<16x16xbf16>\n    %3 = stablehlo.multiply %2, %c : tensor<16x16xbf16>\n    %4 = stablehlo.rms_norm %3, %w : tensor<16x16xbf16>\n    return %4 : tensor<16x16xbf16>\n  }\n}\n";
+        let art_mixed = compile_stablehlo_to_xdna2(mixed, &opts).expect("mixed graph compiles");
+        // Subgraphs: [add(%a)], [dot_general], [add+multiply fused], [rms_norm] => 4 subgraphs
+        assert_eq!(art_mixed.partitioned.subgraphs.len(), 4);
+        assert_eq!(art_mixed.partitioned.subgraphs[2].ops.len(), 2);
+    }
 }

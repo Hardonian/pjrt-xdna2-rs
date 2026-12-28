@@ -78,9 +78,11 @@ pub fn regions_disjoint(a: SramRegion, b: SramRegion) -> Result<bool, SramError>
     Ok(a_end <= b.offset || b_end <= a.offset)
 }
 
-/// Checks that `regions[base_idx]` is disjoint from every subsequent region `regions[j]` (`j > base_idx`).
+/// Checks that `regions[base_idx]` is valid and disjoint from every subsequent region `regions[j]` (`j > base_idx`).
 fn check_disjoint_after(regions: &[SramRegion], base_idx: usize) -> Result<(), SramError> {
     let a = regions[base_idx];
+    // Validate `a` even when `base_idx` is the last (or only) element in `regions`.
+    let _ = region_end(a)?;
     let mut j = base_idx + 1;
     while j < regions.len() {
         let disjoint = regions_disjoint(a, regions[j])?;
@@ -258,6 +260,138 @@ mod tests {
         assert_eq!(
             validate_partition(&overflow, 64, u64::MAX),
             Err(SramError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn alignment_and_region_end_u64_boundaries() {
+        // Largest valid power-of-two u64 alignment (2^63) and invalid neighbors
+        let max_pow2 = 1u64 << 63;
+        assert!(is_valid_alignment(max_pow2));
+        assert!(!is_valid_alignment(max_pow2 + 1));
+        assert!(!is_valid_alignment(u64::MAX));
+
+        assert_eq!(align_up(u64::MAX, 1), Ok(u64::MAX));
+        assert_eq!(align_up(0, max_pow2), Ok(0));
+        assert_eq!(align_up(1, max_pow2), Ok(max_pow2));
+        assert_eq!(align_up(max_pow2, max_pow2), Ok(max_pow2));
+        assert_eq!(align_up(max_pow2 + 1, max_pow2), Err(SramError::ArithmeticOverflow));
+
+        // Exact 64-byte alignment boundary near u64::MAX (2^64 - 64 is divisible by 64)
+        let max_aligned_64 = u64::MAX - 63;
+        assert_eq!(align_up(max_aligned_64 - 1, 64), Ok(max_aligned_64));
+        assert_eq!(align_up(max_aligned_64, 64), Ok(max_aligned_64));
+        assert_eq!(align_up(max_aligned_64 + 1, 64), Err(SramError::ArithmeticOverflow));
+
+        // region_end exact u64::MAX boundary vs overflow vs zero size
+        assert_eq!(
+            region_end(SramRegion { offset: u64::MAX - 1, size: 1 }),
+            Ok(u64::MAX)
+        );
+        assert_eq!(
+            region_end(SramRegion { offset: u64::MAX, size: 1 }),
+            Err(SramError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            region_end(SramRegion { offset: 0, size: 0 }),
+            Err(SramError::ZeroSize)
+        );
+        assert_eq!(
+            region_end(SramRegion { offset: u64::MAX, size: 0 }),
+            Err(SramError::ZeroSize)
+        );
+    }
+
+    #[test]
+    fn disjointness_and_partition_edge_boundaries() {
+        // Adjacent touching intervals are disjoint in both orders
+        let left = SramRegion { offset: 0, size: 64 };
+        let right = SramRegion { offset: 64, size: 64 };
+        assert_eq!(regions_disjoint(left, right), Ok(true));
+        assert_eq!(regions_disjoint(right, left), Ok(true));
+
+        // 1-byte overlap, containment, and identical regions fail disjointness
+        assert_eq!(
+            regions_disjoint(
+                SramRegion { offset: 0, size: 65 },
+                SramRegion { offset: 64, size: 64 }
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            regions_disjoint(
+                SramRegion { offset: 0, size: 256 },
+                SramRegion { offset: 64, size: 64 }
+            ),
+            Ok(false)
+        );
+        assert_eq!(regions_disjoint(left, left), Ok(false));
+
+        // Single-element check_all_disjoint MUST fail closed on zero-size and overflow
+        assert_eq!(check_all_disjoint(&[]), Ok(()));
+        assert_eq!(check_all_disjoint(&[left]), Ok(()));
+        assert_eq!(
+            check_all_disjoint(&[SramRegion { offset: 0, size: 0 }]),
+            Err(SramError::ZeroSize)
+        );
+        assert_eq!(
+            check_all_disjoint(&[SramRegion { offset: u64::MAX, size: 1 }]),
+            Err(SramError::ArithmeticOverflow)
+        );
+
+        // Empty partition with valid vs invalid alignment and zero SRAM limit
+        assert_eq!(validate_partition(&[], 64, 0), Ok(0));
+        assert_eq!(
+            validate_partition(&[], 0, 65_536),
+            Err(SramError::InvalidAlignment { align: 0 })
+        );
+
+        // Exact 64 KiB Compute Tile & 512 KiB MemTile boundary fills (including unsorted order)
+        let full_compute = [
+            SramRegion { offset: 32_768, size: 32_768 },
+            SramRegion { offset: 0, size: 16_384 },
+            SramRegion { offset: 16_384, size: 16_384 },
+        ];
+        assert_eq!(validate_partition(&full_compute, 64, 65_536), Ok(65_536));
+
+        let full_mem_tile = [
+            SramRegion { offset: 262_144, size: 262_144 },
+            SramRegion { offset: 0, size: 262_144 },
+        ];
+        assert_eq!(validate_partition(&full_mem_tile, 32_768, 524_288), Ok(524_288));
+
+        // Duplicate identical regions fitting inside limit must fail overlap check
+        let dup = [left, left];
+        assert_eq!(
+            validate_partition(&dup, 64, 65_536),
+            Err(SramError::OverlappingRegions {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
+
+        // Exact fit on next_aligned_region and cursor > limit / align_up overflow
+        assert_eq!(
+            next_aligned_region(65_536 - 64, 64, 64, 65_536),
+            Ok((SramRegion { offset: 65_472, size: 64 }, 65_536))
+        );
+        assert_eq!(
+            next_aligned_region(65_536 + 64, 64, 64, 65_536),
+            Err(SramError::CapacityExceeded {
+                required: 65_664,
+                limit: 65_536,
+            })
+        );
+        assert_eq!(
+            next_aligned_region(u64::MAX, 64, 64, u64::MAX),
+            Err(SramError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            next_aligned_region(0, 64, 64, 0),
+            Err(SramError::CapacityExceeded {
+                required: 64,
+                limit: 0,
+            })
         );
     }
 }
